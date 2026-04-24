@@ -34,6 +34,7 @@ See [below](#example) the YAML code of the depicted workflow. <br><br>
   - [Advanced: JIT runners](#advanced-jit-runners)
   - [Advanced: Multi-AZ failover](#advanced-multi-az-failover)
   - [Advanced: Debug mode](#advanced-debug-mode)
+  - [Advanced: Organisation-scoped runners](#advanced-org-scoped-runners)
   - [Real user examples](#real-user-examples)
 - [Self-hosted runner security with public repositories](#self-hosted-runner-security-with-public-repositories)
 - [License Summary](#license-summary)
@@ -256,6 +257,7 @@ Now you're ready to go!
 | `use-jit` | Optional. Used only with the `start` mode. | Enable JIT (Just-In-Time) runner configuration. Uses GitHub's `generate-jitconfig` API instead of the traditional `registration-token` approach. JIT runners are single-use and auto-deregister after completing one job. Incompatible with `run-runner-as-service: true`. Default: `false`. See [JIT runners](#advanced-jit-runners). |
 | `runner-group-id` | Optional. Used only with the `start` mode. | The ID of the runner group to register the JIT runner in. Defaults to `1` (the "Default" runner group). Only used when `use-jit` is `true`. |
 | `runner-debug` | Optional. Used only with the `start` mode. | Enable verbose debug logging for the runner setup. When `true`, the action logs detailed instance info, step-by-step script execution, and polls the EC2 serial console output during startup. Requires the `ec2:GetConsoleOutput` IAM permission (see above). Default: `false`. See [Debug mode](#advanced-debug-mode). |
+| `runner-scope` | Optional. | Where to register the runner. `repo` (default) registers against the workflow's repository; `org` registers at the organisation level (using the caller repo's owner as the org name), so any repo in the org can consume the runner. Org scope requires the token to have `admin:org` (classic PAT) or the organisation-level "Self-hosted runners" permission (fine-grained PAT / GitHub App). See [Organisation-scoped runners](#advanced-org-scoped-runners). |
 | `startup-quiet-period-seconds` | Optional. | Quiet period in seconds before checking for runner registration. Default: `30` |
 | `startup-retry-interval-seconds` | Optional. | Retry interval in seconds for checking runner registration. Default: `10` |
 | `startup-timeout-minutes` | Optional. | Timeout in minutes for runner registration. Default: `5` |
@@ -441,6 +443,35 @@ This requires the `ec2:GetConsoleOutput` IAM permission. Add the following to yo
           runner-debug: true
           startup-timeout-minutes: 10  # increase timeout when debugging
 ```
+
+### Advanced: Organisation-scoped runners
+
+By default, a runner is registered against the repository the workflow runs in, and only that repository can schedule jobs onto it. Setting `runner-scope: org` registers the runner at the organisation level instead, so any repository in the org (subject to the runner group's access settings) can use it.
+
+The org name is taken from the caller repository's owner (`GITHUB_REPOSITORY`). The GitHub token passed as `github-token` must carry one of:
+
+- Classic PAT with `admin:org` scope
+- Fine-grained PAT with the organisation-level "Self-hosted runners" permission (read & write)
+- GitHub App installation token with the same organisation permission
+
+Repository-level admin tokens are not sufficient for org-scoped registration.
+
+```yml
+      - name: Start EC2 runner
+        id: start-ec2-runner
+        uses: machulav/ec2-github-runner@v2
+        with:
+          mode: start
+          github-token: ${{ secrets.GH_ORG_PAT }}
+          ec2-image-id: ami-123
+          ec2-instance-type: t3.nano
+          subnet-id: subnet-123
+          security-group-id: sg-123
+          runner-scope: org
+          runner-group-id: 1  # optional; "Default" group if omitted
+```
+
+Consumers in sibling repos pick the runner up by its label via `runs-on: ${{ needs.start-runner.outputs.label }}` exactly as with repo-scoped runners — the label is unique per run.
 
 ### Real user examples
 
