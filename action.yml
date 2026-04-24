@@ -157,6 +157,18 @@ inputs:
       and step-by-step script execution logs.
     required: false
     default: 'false'
+  runner-scope:
+    description: >-
+      Where to register the runner:
+        - 'repo' (default) — register against the repo the workflow runs in.
+          The token needs admin access to that repo.
+        - 'org'  — register at the organisation level so the runner can be
+          consumed by any repo in the org. The caller repo's owner (from
+          GITHUB_REPOSITORY) is used as the org name. The token needs
+          'admin:org' (classic PAT) or the 'Self-hosted runners' org-level
+          permission (fine-grained PAT / GitHub App).
+    required: false
+    default: 'repo'
 outputs:
   label:
     description: >-

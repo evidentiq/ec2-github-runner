@@ -3,13 +3,23 @@ const github = require('@actions/github');
 const _ = require('lodash');
 const config = require('./config');
 
+// Pick the right URL template based on the configured runner scope.
+// Repo-scoped and org-scoped runner endpoints have identical payloads —
+// only the path template and context (owner+repo vs. org) differ.
+function endpoint(method, suffix) {
+  const scope = config.input.runnerScope === 'org'
+    ? '/orgs/{org}'
+    : '/repos/{owner}/{repo}';
+  return `${method} ${scope}${suffix}`;
+}
+
 // use the unique label to find the runner
 // as we don't have the runner's id, it's not possible to get it in any other way
 async function getRunner(label) {
   const octokit = github.getOctokit(config.input.githubToken);
 
   try {
-    const runners = await octokit.paginate('GET /repos/{owner}/{repo}/actions/runners', config.githubContext);
+    const runners = await octokit.paginate(endpoint('GET', '/actions/runners'), config.githubContext);
     const foundRunners = _.filter(runners, { labels: [{ name: label }] });
     return foundRunners.length > 0 ? foundRunners[0] : null;
   } catch (error) {
@@ -22,7 +32,7 @@ async function getRegistrationToken() {
   const octokit = github.getOctokit(config.input.githubToken);
 
   try {
-    const response = await octokit.request('POST /repos/{owner}/{repo}/actions/runners/registration-token', config.githubContext);
+    const response = await octokit.request(endpoint('POST', '/actions/runners/registration-token'), config.githubContext);
     core.info('GitHub Registration Token is received');
     return response.data.token;
   } catch (error) {
@@ -37,7 +47,7 @@ async function getJitRunnerConfig(label) {
 
   try {
     const response = await octokit.request(
-      'POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig',
+      endpoint('POST', '/actions/runners/generate-jitconfig'),
       {
         ...config.githubContext,
         name: `ec2-${label}`,
@@ -69,7 +79,7 @@ async function removeRunner() {
   }
 
   try {
-    await octokit.request('DELETE /repos/{owner}/{repo}/actions/runners/{runner_id}', _.merge(config.githubContext, { runner_id: runner.id }));
+    await octokit.request(endpoint('DELETE', '/actions/runners/{runner_id}'), _.merge(config.githubContext, { runner_id: runner.id }));
     core.info(`GitHub self-hosted runner ${runner.name} is removed`);
     return;
   } catch (error) {

@@ -308,3 +308,118 @@ describe('Config - runner-debug input', () => {
     expect(config.input.runnerDebug).toBe(true);
   });
 });
+
+describe('Config - runner-scope input', () => {
+  beforeEach(() => {
+    process.env.AWS_REGION = 'us-east-1';
+  });
+
+  test('defaults to repo scope', () => {
+    setupInputs();
+    const config = createConfig();
+    expect(config.input.runnerScope).toBe('repo');
+    expect(config.githubContext).toEqual({ owner: 'test-owner', repo: 'test-repo' });
+    expect(config.runnerRegistrationUrl).toBe('https://github.com/test-owner/test-repo');
+  });
+
+  test('org scope uses org context and org-level registration URL', () => {
+    setupInputs({ 'runner-scope': 'org' });
+    const config = createConfig();
+    expect(config.input.runnerScope).toBe('org');
+    expect(config.githubContext).toEqual({ org: 'test-owner' });
+    expect(config.runnerRegistrationUrl).toBe('https://github.com/test-owner');
+  });
+
+  test('runner-scope is case-insensitive', () => {
+    setupInputs({ 'runner-scope': 'ORG' });
+    const config = createConfig();
+    expect(config.input.runnerScope).toBe('org');
+  });
+
+  test('throws on invalid runner-scope value', () => {
+    setupInputs({ 'runner-scope': 'enterprise' });
+    expect(() => createConfig()).toThrow(/Invalid 'runner-scope' value/);
+  });
+});
+
+describe('gh.js - runner-scope endpoint selection', () => {
+  test('org scope targets /orgs/{org}/actions/runners/generate-jitconfig', async () => {
+    setupInputs({ 'use-jit': 'true', 'runner-scope': 'org' });
+    process.env.AWS_REGION = 'us-east-1';
+
+    const mockRequest = jest.fn().mockResolvedValue({
+      data: {
+        runner: { id: 7, name: 'ec2-xyz' },
+        encoded_jit_config: 'cfg',
+      },
+    });
+    github.getOctokit.mockReturnValue({ request: mockRequest });
+
+    let gh;
+    jest.isolateModules(() => {
+      gh = require('../gh');
+    });
+
+    await gh.getJitRunnerConfig('xyz');
+
+    expect(mockRequest).toHaveBeenCalledWith(
+      'POST /orgs/{org}/actions/runners/generate-jitconfig',
+      expect.objectContaining({ org: 'test-owner', name: 'ec2-xyz', labels: ['xyz'] })
+    );
+  });
+
+  test('org scope targets /orgs/{org}/actions/runners/registration-token', async () => {
+    setupInputs({ 'runner-scope': 'org' });
+    process.env.AWS_REGION = 'us-east-1';
+
+    const mockRequest = jest.fn().mockResolvedValue({ data: { token: 't' } });
+    github.getOctokit.mockReturnValue({ request: mockRequest });
+
+    let gh;
+    jest.isolateModules(() => {
+      gh = require('../gh');
+    });
+
+    await gh.getRegistrationToken();
+
+    expect(mockRequest).toHaveBeenCalledWith(
+      'POST /orgs/{org}/actions/runners/registration-token',
+      expect.objectContaining({ org: 'test-owner' })
+    );
+  });
+
+  test('repo scope (default) still targets /repos/{owner}/{repo}/...', async () => {
+    setupInputs();
+    process.env.AWS_REGION = 'us-east-1';
+
+    const mockRequest = jest.fn().mockResolvedValue({ data: { token: 't' } });
+    github.getOctokit.mockReturnValue({ request: mockRequest });
+
+    let gh;
+    jest.isolateModules(() => {
+      gh = require('../gh');
+    });
+
+    await gh.getRegistrationToken();
+
+    expect(mockRequest).toHaveBeenCalledWith(
+      'POST /repos/{owner}/{repo}/actions/runners/registration-token',
+      expect.objectContaining({ owner: 'test-owner', repo: 'test-repo' })
+    );
+  });
+});
+
+describe('aws.js - runner registration URL', () => {
+  test('repo scope config.sh uses repo URL', () => {
+    const aws = loadFreshAws();
+    const userData = aws._buildUserDataScriptForTest('regtoken123', 'testlabel', null);
+    expect(userData).toContain('--url https://github.com/test-owner/test-repo');
+  });
+
+  test('org scope config.sh uses org URL', () => {
+    const aws = loadFreshAws({ 'runner-scope': 'org' });
+    const userData = aws._buildUserDataScriptForTest('regtoken123', 'testlabel', null);
+    expect(userData).toContain('--url https://github.com/test-owner');
+    expect(userData).not.toContain('https://github.com/test-owner/test-repo');
+  });
+});

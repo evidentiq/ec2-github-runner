@@ -110883,7 +110883,7 @@ function buildRunCommands(githubRegistrationToken, label) {
       // Remove stale runner config from AMI so config.sh doesn't refuse to run
       'rm -f .runner .credentials .credentials_rsaparams',
       dbg(`echo "[RUNNER] Configuring runner with label: ${label}, name: ec2-${label}"`),
-      `./config.sh --unattended --url https://github.com/${config.githubContext.owner}/${config.githubContext.repo} --token ${githubRegistrationToken} --labels ${label} --name ec2-${label} --replace`,
+      `./config.sh --unattended --url ${config.runnerRegistrationUrl} --token ${githubRegistrationToken} --labels ${label} --name ec2-${label} --replace`,
       dbg('echo "[RUNNER] config.sh completed successfully"'),
     ].filter(Boolean);
   } else {
@@ -110909,7 +110909,7 @@ function buildRunCommands(githubRegistrationToken, label) {
       dbg('echo "[RUNNER] Extraction complete. Directory contents:" && ls -la'),
       'export RUNNER_ALLOW_RUNASROOT=1',
       dbg(`echo "[RUNNER] Configuring runner with label: ${label}, name: ec2-${label}"`),
-      `./config.sh --unattended --url https://github.com/${config.githubContext.owner}/${config.githubContext.repo} --token ${githubRegistrationToken} --labels ${label} --name ec2-${label} --replace`,
+      `./config.sh --unattended --url ${config.runnerRegistrationUrl} --token ${githubRegistrationToken} --labels ${label} --name ec2-${label} --replace`,
       dbg('echo "[RUNNER] config.sh completed successfully"'),
     ].filter(Boolean);
   }
@@ -111265,6 +111265,7 @@ class Config {
       useJit: core.getInput('use-jit') === 'true',
       runnerGroupId: parseInt(core.getInput('runner-group-id') || '1', 10),
       runnerDebug: core.getInput('runner-debug') === 'true',
+      runnerScope: (core.getInput('runner-scope') || 'repo').toLowerCase(),
     };
 
     // Get the AWS_REGION environment variable
@@ -111281,11 +111282,24 @@ class Config {
 
     // the values of github.context.repo.owner and github.context.repo.repo are taken from
     // the environment variable GITHUB_REPOSITORY specified in "owner/repo" format and
-    // provided by the GitHub Action on the runtime
-    this.githubContext = {
-      owner: github.context.repo.owner,
-      repo: github.context.repo.repo,
-    };
+    // provided by the GitHub Action on the runtime.
+    //
+    // `githubContext` is the parameter object passed to octokit for the
+    // `/repos/{owner}/{repo}/...` or `/orgs/{org}/...` URL templates, and also
+    // the source for the runner registration URL. Its shape depends on the
+    // runner-scope input.
+    if (this.input.runnerScope === 'org') {
+      this.githubContext = { org: github.context.repo.owner };
+      this.runnerRegistrationUrl = `https://github.com/${github.context.repo.owner}`;
+    } else if (this.input.runnerScope === 'repo') {
+      this.githubContext = {
+        owner: github.context.repo.owner,
+        repo: github.context.repo.repo,
+      };
+      this.runnerRegistrationUrl = `https://github.com/${github.context.repo.owner}/${github.context.repo.repo}`;
+    } else {
+      throw new Error(`Invalid 'runner-scope' value '${this.input.runnerScope}'. Allowed: 'repo', 'org'.`);
+    }
 
     //
     // validate input
@@ -111405,13 +111419,23 @@ const github = __nccwpck_require__(5438);
 const _ = __nccwpck_require__(250);
 const config = __nccwpck_require__(4570);
 
+// Pick the right URL template based on the configured runner scope.
+// Repo-scoped and org-scoped runner endpoints have identical payloads —
+// only the path template and context (owner+repo vs. org) differ.
+function endpoint(method, suffix) {
+  const scope = config.input.runnerScope === 'org'
+    ? '/orgs/{org}'
+    : '/repos/{owner}/{repo}';
+  return `${method} ${scope}${suffix}`;
+}
+
 // use the unique label to find the runner
 // as we don't have the runner's id, it's not possible to get it in any other way
 async function getRunner(label) {
   const octokit = github.getOctokit(config.input.githubToken);
 
   try {
-    const runners = await octokit.paginate('GET /repos/{owner}/{repo}/actions/runners', config.githubContext);
+    const runners = await octokit.paginate(endpoint('GET', '/actions/runners'), config.githubContext);
     const foundRunners = _.filter(runners, { labels: [{ name: label }] });
     return foundRunners.length > 0 ? foundRunners[0] : null;
   } catch (error) {
@@ -111424,7 +111448,7 @@ async function getRegistrationToken() {
   const octokit = github.getOctokit(config.input.githubToken);
 
   try {
-    const response = await octokit.request('POST /repos/{owner}/{repo}/actions/runners/registration-token', config.githubContext);
+    const response = await octokit.request(endpoint('POST', '/actions/runners/registration-token'), config.githubContext);
     core.info('GitHub Registration Token is received');
     return response.data.token;
   } catch (error) {
@@ -111439,7 +111463,7 @@ async function getJitRunnerConfig(label) {
 
   try {
     const response = await octokit.request(
-      'POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig',
+      endpoint('POST', '/actions/runners/generate-jitconfig'),
       {
         ...config.githubContext,
         name: `ec2-${label}`,
@@ -111471,7 +111495,7 @@ async function removeRunner() {
   }
 
   try {
-    await octokit.request('DELETE /repos/{owner}/{repo}/actions/runners/{runner_id}', _.merge(config.githubContext, { runner_id: runner.id }));
+    await octokit.request(endpoint('DELETE', '/actions/runners/{runner_id}'), _.merge(config.githubContext, { runner_id: runner.id }));
     core.info(`GitHub self-hosted runner ${runner.name} is removed`);
     return;
   } catch (error) {

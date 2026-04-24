@@ -31,6 +31,7 @@ class Config {
       useJit: core.getInput('use-jit') === 'true',
       runnerGroupId: parseInt(core.getInput('runner-group-id') || '1', 10),
       runnerDebug: core.getInput('runner-debug') === 'true',
+      runnerScope: (core.getInput('runner-scope') || 'repo').toLowerCase(),
     };
 
     // Get the AWS_REGION environment variable
@@ -47,11 +48,24 @@ class Config {
 
     // the values of github.context.repo.owner and github.context.repo.repo are taken from
     // the environment variable GITHUB_REPOSITORY specified in "owner/repo" format and
-    // provided by the GitHub Action on the runtime
-    this.githubContext = {
-      owner: github.context.repo.owner,
-      repo: github.context.repo.repo,
-    };
+    // provided by the GitHub Action on the runtime.
+    //
+    // `githubContext` is the parameter object passed to octokit for the
+    // `/repos/{owner}/{repo}/...` or `/orgs/{org}/...` URL templates, and also
+    // the source for the runner registration URL. Its shape depends on the
+    // runner-scope input.
+    if (this.input.runnerScope === 'org') {
+      this.githubContext = { org: github.context.repo.owner };
+      this.runnerRegistrationUrl = `https://github.com/${github.context.repo.owner}`;
+    } else if (this.input.runnerScope === 'repo') {
+      this.githubContext = {
+        owner: github.context.repo.owner,
+        repo: github.context.repo.repo,
+      };
+      this.runnerRegistrationUrl = `https://github.com/${github.context.repo.owner}/${github.context.repo.repo}`;
+    } else {
+      throw new Error(`Invalid 'runner-scope' value '${this.input.runnerScope}'. Allowed: 'repo', 'org'.`);
+    }
 
     //
     // validate input
